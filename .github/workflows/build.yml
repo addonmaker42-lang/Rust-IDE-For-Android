@@ -50,6 +50,18 @@ jobs:
             echo "Secrets kunci rilis tidak ada; memakai kunci debug."
           fi
 
+      - name: Diagnostik jaringan Maven
+        shell: bash
+        run: |
+          for u in \
+            https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.23/kotlin-stdlib-1.9.23.pom \
+            https://repo1.maven.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.23/kotlin-stdlib-1.9.23.pom \
+            https://maven-central.storage-download.googleapis.com/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.23/kotlin-stdlib-1.9.23.pom \
+            https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/8.6.1/gradle-8.6.1.pom \
+            https://plugins.gradle.org/m2/org/jetbrains/kotlin/kotlin-gradle-plugins-bom/2.0.20/kotlin-gradle-plugins-bom-2.0.20.pom; do
+            echo "$u -> $(curl -s -o /dev/null -w '%{http_code}' -m 20 "$u")"
+          done | tee /tmp/diag.txt
+
       - name: Unit test dan build APK
         shell: bash
         run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleRelease 2>&1 | tee build.log
@@ -61,6 +73,10 @@ jobs:
           touch build.log
           {
             echo "# run ${{ github.run_number }} (${{ github.sha }})"
+            cat /tmp/diag.txt 2>/dev/null || true
+            echo "----- konteks 'Could not find' pertama -----"
+            grep -n -m2 -B2 -A10 "Could not find" build.log || true
+            echo "----- ringkasan -----"
             grep -E "^e: |error:|FAILED|What went wrong|Execution failed|Caused by|AAPT|Could not " build.log | head -300 || true
             echo "----- ekor log -----"
             tail -n 120 build.log || true
