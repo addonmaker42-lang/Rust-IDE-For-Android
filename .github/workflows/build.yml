@@ -1,0 +1,97 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # Tanda tangan rilis memakai GitHub Secrets bila tersedia; jika tidak, build memakai kunci debug.
+      - name: Siapkan kunci tanda tangan
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            {
+              echo "KEYSTORE_FILE=$RUNNER_TEMP/release.jks"
+              echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+              echo "KEY_ALIAS=$KEY_ALIAS"
+              echo "KEY_PASSWORD=$KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "Menandatangani dengan kunci rilis."
+          else
+            echo "Secrets kunci rilis tidak ada; memakai kunci debug."
+          fi
+
+      - name: Unit test dan build APK
+        shell: bash
+        run: ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleRelease 2>&1 | tee build.log
+
+      - name: Simpan log kegagalan ke cabang ci-logs
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "# run ${{ github.run_number }} (${{ github.sha }})"
+            grep -E "^e: |^w: .*Unused|error:|FAILED|What went wrong|Execution failed|Caused by|AAPT|Could not " build.log | head -300 || true
+            echo "----- ekor log -----"
+            tail -n 120 build.log
+          } > /tmp/errors.txt
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git checkout --orphan ci-logs
+          git rm -rf . > /dev/null 2>&1 || true
+          cp /tmp/errors.txt latest.txt
+          git add latest.txt
+          git commit -m "log kegagalan run ${{ github.run_number }}"
+          git push -f origin ci-logs
+
+      - name: Siapkan berkas rilis
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          cp app/build/outputs/apk/release/app-release.apk "RustIDE-${TAG}.apk"
+          git archive --format=zip --prefix="RustIDE-${TAG}/" -o "RustIDE-${TAG}-source.zip" HEAD
+          {
+            echo "## Rust IDE untuk Android ${TAG}"
+            echo
+            echo "- **RustIDE-${TAG}.apk**: aplikasi siap pasang (Android 8.0 atau lebih baru)."
+            echo "- **RustIDE-${TAG}-source.zip**: kode sumber lengkap proyek Android Studio."
+            echo
+            echo "Backend build: Rust Playground (online) atau Termux (lokal, dengan dukungan crate lewat Cargo.toml)."
+            echo "Panduan penyiapan Termux ada di README."
+          } > RELEASE_NOTES.md
+
+      - name: Terbitkan Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: RELEASE_NOTES.md
+          files: |
+            RustIDE-*.apk
+            RustIDE-*-source.zip
